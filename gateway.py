@@ -34,9 +34,9 @@ MAX_RETRIES = 3
 RETRY_DELAYS = [1, 2]   # delays for attempts 0 and 1; attempt 2 triggers escalation
 DEFAULT_MAX_TOKENS = 4096
 OLLAMA_TIMEOUT = 30.0
-# On failure, never auto-escalate past Sonnet (tier 3).
-# Opus (tier 4) only used when explicitly scored to tier 4.
-FALLBACK_CAP = 3
+# On failure, never auto-escalate past tier 2 (OpenRouter free).
+# Tiers 3-4 are Claude Code's responsibility — not direct-called by the gateway.
+FALLBACK_CAP = 2
 
 
 @dataclass
