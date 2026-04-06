@@ -72,13 +72,25 @@ class Gateway:
         openrouter_api_key: str = None,
     ):
         self._ollama_host = ollama_host or os.getenv("OLLAMA_HOST", "http://localhost:11434")
-        self._anthropic = Anthropic(api_key=anthropic_api_key or os.getenv("ANTHROPIC_API_KEY", ""))
+
+        _anthropic_key = anthropic_api_key or os.getenv("ANTHROPIC_API_KEY", "")
+        _deepseek_key = deepseek_api_key or os.getenv("DEEPSEEK_API_KEY", "")
+        _openrouter_key = openrouter_api_key or os.getenv("OPENROUTER_API_KEY", "")
+
+        if not _anthropic_key:
+            raise ValueError("ANTHROPIC_API_KEY is required but not set")
+        if not _deepseek_key:
+            raise ValueError("DEEPSEEK_API_KEY is required but not set")
+        if not _openrouter_key:
+            raise ValueError("OPENROUTER_API_KEY is required but not set")
+
+        self._anthropic = Anthropic(api_key=_anthropic_key)
         self._deepseek = OpenAI(
-            api_key=deepseek_api_key or os.getenv("DEEPSEEK_API_KEY", ""),
+            api_key=_deepseek_key,
             base_url="https://api.deepseek.com",
         )
         self._openrouter = OpenAI(
-            api_key=openrouter_api_key or os.getenv("OPENROUTER_API_KEY", ""),
+            api_key=_openrouter_key,
             base_url="https://openrouter.ai/api/v1",
             default_headers={"HTTP-Referer": "https://github.com/marcelbackbone/mentat"},
         )
@@ -154,7 +166,7 @@ class Gateway:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cost_usd=0.0,
-            escalated=False,
+            escalated=False,  # [gateway loop stamps escalated]
         )
 
     def _call_deepseek(self, prompt: str, system_prompt: str, max_tokens: int) -> CompletionResult:
@@ -180,7 +192,7 @@ class Gateway:
             input_tokens=in_tok,
             output_tokens=out_tok,
             cost_usd=round(cost, 8),
-            escalated=False,
+            escalated=False,  # [gateway loop stamps escalated]
         )
 
     def _call_openrouter(self, prompt: str, system_prompt: str, max_tokens: int) -> CompletionResult:
@@ -208,7 +220,7 @@ class Gateway:
             input_tokens=in_tok,
             output_tokens=out_tok,
             cost_usd=0.0,  # free tier
-            escalated=False,
+            escalated=False,  # [gateway loop stamps escalated]
         )
 
     def _call_anthropic(
@@ -224,7 +236,7 @@ class Gateway:
             kwargs["system"] = system_prompt
 
         resp = self._anthropic.messages.create(**kwargs)
-        content = resp.content[0].text if resp.content else ""
+        content = resp.content[0].text if resp.content and hasattr(resp.content[0], "text") else ""
         in_tok = resp.usage.input_tokens
         out_tok = resp.usage.output_tokens
         cost = (in_tok / 1000 * COST_PER_1K_INPUT[tier]) + (out_tok / 1000 * COST_PER_1K_OUTPUT[tier])
@@ -236,5 +248,5 @@ class Gateway:
             input_tokens=in_tok,
             output_tokens=out_tok,
             cost_usd=round(cost, 8),
-            escalated=False,
+            escalated=False,  # [gateway loop stamps escalated]
         )

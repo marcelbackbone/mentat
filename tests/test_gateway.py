@@ -4,7 +4,12 @@ from gateway import Gateway, CompletionResult
 
 @pytest.fixture
 def gw():
-    return Gateway(thresholds_path="thresholds.json")
+    return Gateway(
+        thresholds_path="thresholds.json",
+        anthropic_api_key="sk-ant-test",
+        deepseek_api_key="sk-test",
+        openrouter_api_key="sk-or-test",
+    )
 
 class TestGatewayInterface:
     def test_returns_completion_result(self, gw):
@@ -51,7 +56,7 @@ class TestGatewayInterface:
             with patch.object(gw, "_call_deepseek") as fallback:
                 fallback.return_value = CompletionResult(
                     content="fallback", model="deepseek-chat", tier=1,
-                    input_tokens=5, output_tokens=3, cost_usd=0.0, escalated=True
+                    input_tokens=5, output_tokens=3, cost_usd=0.0, escalated=False
                 )
                 result = gw.complete("read file", tier=0)
         assert result.escalated is True
@@ -59,7 +64,7 @@ class TestGatewayInterface:
     def test_fallback_cap_at_sonnet(self, gw):
         """Fallback chain must never auto-escalate past tier 3 (Sonnet)."""
         with patch.object(gw, "_call_anthropic", side_effect=RuntimeError("Sonnet down")):
-            with pytest.raises(RuntimeError):
+            with pytest.raises(RuntimeError, match="fallback cap"):
                 gw.complete("fix this", tier=3)
 
 class TestCostCalculation:
