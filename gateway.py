@@ -93,6 +93,7 @@ class Gateway:
             base_url="https://openrouter.ai/api/v1",
             default_headers={"HTTP-Referer": "https://github.com/marcelbackbone/mentat"},
         )
+        self._onnx_model_cache: dict = {}  # model_path → (og.Model, og.Tokenizer)
 
     # [PUBLIC API]
 
@@ -147,7 +148,7 @@ class Gateway:
                     except Exception as exc:
                         last_exc = exc
                         if attempt < MAX_RETRIES - 1:
-                            time.sleep(RETRY_DELAYS[attempt])
+                            time.sleep(RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)])
                         # else: fall through to next model in this tier
 
             # All within-tier models exhausted — escalate
@@ -173,11 +174,11 @@ class Gateway:
     ) -> CompletionResult:
         """Route to the correct backend method."""
         if backend == "ollama":
-            return self._call_ollama(prompt, system_prompt, max_tokens, model_name)
+            return self._call_ollama(prompt, system_prompt, max_tokens, model_name, tier=tier)
         elif backend == "bitnet":
-            return self._call_bitnet(model_name, model_cfg, prompt, system_prompt, max_tokens)
+            return self._call_bitnet(model_name, model_cfg, prompt, system_prompt, max_tokens, tier=tier)
         elif backend == "onnx_genai":
-            return self._call_onnx_genai(model_name, model_cfg, prompt, system_prompt, max_tokens)
+            return self._call_onnx_genai(model_name, model_cfg, prompt, system_prompt, max_tokens, tier=tier)
         elif backend == "deepseek":
             return self._call_deepseek(prompt, system_prompt, max_tokens, model_name, tier)
         elif backend == "openrouter":
@@ -190,7 +191,7 @@ class Gateway:
     # [BACKENDS]
 
     def _call_ollama(
-        self, prompt: str, system_prompt: str, max_tokens: int, model_name: str
+        self, prompt: str, system_prompt: str, max_tokens: int, model_name: str, tier: int = 0
     ) -> CompletionResult:
         messages = []
         if system_prompt:
@@ -209,13 +210,13 @@ class Gateway:
         output_tokens = data.get("eval_count", len(content) // 4)
 
         return CompletionResult(
-            content=content, model=model_name, tier=0,
+            content=content, model=model_name, tier=tier,
             input_tokens=input_tokens, output_tokens=output_tokens,
             cost_usd=0.0, escalated=False,  # [gateway loop stamps escalated]
         )
 
     def _call_bitnet(
-        self, model_name: str, model_cfg: dict, prompt: str, system_prompt: str, max_tokens: int
+        self, model_name: str, model_cfg: dict, prompt: str, system_prompt: str, max_tokens: int, tier: int = 0
     ) -> CompletionResult:
         """
         Invoke BitNet via run_inference.py subprocess.
@@ -243,13 +244,13 @@ class Gateway:
         output_tokens = len(content) // 4
 
         return CompletionResult(
-            content=content, model=model_name, tier=0,
+            content=content, model=model_name, tier=tier,
             input_tokens=input_tokens, output_tokens=output_tokens,
             cost_usd=0.0, escalated=False,  # [gateway loop stamps escalated]
         )
 
     def _call_onnx_genai(
-        self, model_name: str, model_cfg: dict, prompt: str, system_prompt: str, max_tokens: int
+        self, model_name: str, model_cfg: dict, prompt: str, system_prompt: str, max_tokens: int, tier: int = 0
     ) -> CompletionResult:
         """
         Invoke Phi-4 (or any ONNX GenAI model) via onnxruntime-genai Python SDK.
@@ -265,8 +266,11 @@ class Gateway:
             ) from exc
 
         model_path = model_cfg["model_path"]
-        model = og.Model(model_path)
-        tokenizer = og.Tokenizer(model)
+        if model_path not in self._onnx_model_cache:
+            self._onnx_model_cache[model_path] = (og.Model(model_path), None)
+            loaded_model = self._onnx_model_cache[model_path][0]
+            self._onnx_model_cache[model_path] = (loaded_model, og.Tokenizer(loaded_model))
+        loaded_model, tokenizer = self._onnx_model_cache[model_path]
         tokenizer_stream = tokenizer.create_stream()
 
         full_prompt = f"<|system|>{system_prompt}<|end|><|user|>{prompt}<|end|><|assistant|>" if system_prompt \
@@ -290,7 +294,7 @@ class Gateway:
         output_tokens = len(output_pieces)
 
         return CompletionResult(
-            content=content, model=model_name, tier=0,
+            content=content, model=model_name, tier=tier,
             input_tokens=input_tokens, output_tokens=output_tokens,
             cost_usd=0.0, escalated=False,  # [gateway loop stamps escalated]
         )

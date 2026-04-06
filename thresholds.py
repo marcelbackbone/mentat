@@ -6,6 +6,8 @@ pattern boost lookup, and auto-escalation recording.
 Adding or swapping a model requires only editing thresholds.json.
 """
 import json
+import os
+import tempfile
 from pathlib import Path
 
 
@@ -26,9 +28,22 @@ class ThresholdsManager:
             self._data = json.load(f)
 
     def _save(self) -> None:
-        with open(self._path, "w") as f:
-            json.dump(self._data, f, indent=2)
-            f.flush()
+        # Atomic write: write to temp file in same dir, then rename.
+        # Prevents corrupt JSON if process is killed mid-write.
+        target = Path(self._path)
+        tmp_fd, tmp_path = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
+        try:
+            with os.fdopen(tmp_fd, "w") as f:
+                json.dump(self._data, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, self._path)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
 
     # [TIER CONFIG]
 
@@ -68,6 +83,10 @@ class ThresholdsManager:
         Persists to disk immediately (atomic intent — single write).
         """
         boosts = self._data.setdefault("pattern_boosts", {})
-        entry = boosts.setdefault(pattern_hash, {"count": 0, "from_tier": from_tier, "to_tier": to_tier})
+        if pattern_hash not in boosts:
+            boosts[pattern_hash] = {"count": 0, "from_tier": from_tier, "to_tier": to_tier}
+        entry = boosts[pattern_hash]
         entry["count"] += 1
+        entry["from_tier"] = from_tier
+        entry["to_tier"] = to_tier
         self._save()

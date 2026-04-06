@@ -72,19 +72,62 @@ class TestGatewayInterface:
             with pytest.raises(RuntimeError, match="fallback cap"):
                 gw.complete("fix this", tier=3)
 
-    def test_within_tier_fallback_tries_next_model(self, gw):
-        """When default_model fails, gateway tries fallback_models in the same tier."""
-        # Tier 0: llama3.2 → bitnet-2b4t → phi-4-mini
-        # bitnet and onnx_genai will be skipped (model_path/script = null in thresholds.json)
-        # So after ollama fails, tier 0 exhausts and escalates to tier 1
-        with patch.object(gw, "_call_ollama", side_effect=RuntimeError("Ollama down")):
-            with patch.object(gw, "_call_deepseek") as fallback:
-                fallback.return_value = CompletionResult(
-                    content="ok", model="deepseek-chat", tier=1,
-                    input_tokens=5, output_tokens=3, cost_usd=0.0, escalated=False,
+    def test_within_tier_fallback_uses_second_model_on_first_failure(self):
+        """Within-tier: if default_model fails, gateway tries fallback_models before escalating."""
+        import json, tempfile, os
+        # Build a thresholds.json with tier 0 having two ollama models
+        data = {
+            "version": 2,
+            "pattern_boosts": {},
+            "escalation_threshold": 3,
+            "models": {
+                "llama3.2":         {"backend": "ollama"},
+                "llama3.2:7b":      {"backend": "ollama"},
+                "deepseek-chat":    {"backend": "deepseek"},
+                "qwen/qwen3-coder:free": {"backend": "openrouter"},
+                "claude-sonnet-4-6": {"backend": "anthropic"},
+                "claude-opus-4-6":  {"backend": "anthropic"},
+            },
+            "tiers": {
+                "0": {"default_model": "llama3.2", "fallback_models": ["llama3.2:7b"], "cost_per_1k_input": 0.0, "cost_per_1k_output": 0.0},
+                "1": {"default_model": "deepseek-chat", "fallback_models": [], "cost_per_1k_input": 0.00014, "cost_per_1k_output": 0.00028},
+                "2": {"default_model": "qwen/qwen3-coder:free", "fallback_models": [], "cost_per_1k_input": 0.0, "cost_per_1k_output": 0.0},
+                "3": {"default_model": "claude-sonnet-4-6", "fallback_models": [], "cost_per_1k_input": 0.003, "cost_per_1k_output": 0.015},
+                "4": {"default_model": "claude-opus-4-6", "fallback_models": [], "cost_per_1k_input": 0.015, "cost_per_1k_output": 0.075},
+            },
+        }
+        tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False)
+        json.dump(data, tmp)
+        tmp.close()
+
+        try:
+            gw2 = Gateway(
+                thresholds_path=tmp.name,
+                anthropic_api_key="sk-ant-test",
+                deepseek_api_key="sk-test",
+                openrouter_api_key="sk-or-test",
+            )
+            call_count = {"n": 0, "models": []}
+
+            def fake_ollama(prompt, system_prompt, max_tokens, model_name, tier=0):
+                call_count["models"].append(model_name)
+                call_count["n"] += 1
+                if model_name == "llama3.2":
+                    raise RuntimeError("llama3.2 down")
+                return CompletionResult(
+                    content="ok", model=model_name, tier=0,
+                    input_tokens=3, output_tokens=2, cost_usd=0.0, escalated=False,
                 )
-                result = gw.complete("read file", tier=0)
-        assert result.escalated is True
+
+            with patch.object(gw2, "_call_ollama", side_effect=fake_ollama):
+                result = gw2.complete("read file", tier=0)
+
+            assert result.model == "llama3.2:7b", "Should have fallen back to second ollama model"
+            assert result.escalated is False, "Within-tier fallback should not set escalated"
+            assert "llama3.2" in call_count["models"]
+            assert "llama3.2:7b" in call_count["models"]
+        finally:
+            os.unlink(tmp.name)
 
 
 class TestCostCalculation:
