@@ -322,7 +322,7 @@ class Gateway:
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
-        resp = self._deepseek.chat.completions.create(
+        resp = self._get_deepseek().chat.completions.create(
             model=model_name, messages=messages, max_tokens=max_tokens,
         )
         content = resp.choices[0].message.content or ""
