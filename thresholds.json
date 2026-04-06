@@ -1,0 +1,28 @@
+{
+  "_comment": "Tier boundaries and per-pattern overrides. Edit or let stop.py update.",
+  "version": 1,
+  "pattern_boosts": {},
+  "escalation_threshold": 3,
+  "tier_names": {
+    "0": "ollama",
+    "1": "deepseek",
+    "2": "openrouter_free",
+    "3": "sonnet",
+    "4": "opus"
+  },
+  "tier_models": {
+    "0": "llama3.2",
+    "1": "deepseek-chat",
+    "2": "qwen/qwen3-coder:free",
+    "3": "claude-sonnet-4-6",
+    "4": "claude-opus-4-6"
+  },
+  "tier_2_fallback_model": "qwen/qwen3.5-coder:free",
+  "costs_per_1k_input": {
+    "0": 0.0,
+    "1": 0.00014,
+    "2": 0.0,
+    "3": 0.003,
+    "4": 0.015
+  }
+}
