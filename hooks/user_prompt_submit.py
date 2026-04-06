@@ -123,7 +123,7 @@ def main() -> None:
             log_entry["escalated"] = completion.escalated
             _log(log_entry)
 
-            tier_label = f"MENTAT TIER {result.tier} — {result.tier_name.upper()}"
+            tier_label = f"MENTAT TIER {result.tier} — {completion.model.upper()}"
             print(f"[{tier_label}]\n{completion.content}")
             sys.exit(2)  # Block Claude from responding
 

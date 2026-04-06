@@ -24,25 +24,20 @@ def _should_autosave() -> bool:
     return result.returncode == 0
 
 
-def _ensure_wip_branch() -> str:
-    """Create wip/YYYY-MM-DD if it doesn't exist. Returns branch name."""
-    branch = f"wip/{datetime.date.today().isoformat()}"
-    result = subprocess.run(
-        ["git", "branch", "--list", branch], capture_output=True, text=True
-    )
-    if branch not in result.stdout:
-        subprocess.run(["git", "branch", branch], check=False, capture_output=True)
-    return branch
-
-
 def _stage_and_commit(file_path: str, tool_name: str) -> None:
-    """Stage the changed file and commit on current branch."""
+    """Stage the changed file and commit on current branch. Force-update wip branch to HEAD."""
     subprocess.run(["git", "add", "--", file_path], capture_output=True)
     msg = (
         f"wip({tool_name.lower()}): {Path(file_path).name} "
         f"[{datetime.datetime.now().strftime('%H:%M:%S')}]"
     )
-    subprocess.run(["git", "commit", "-m", msg, "--no-verify"], capture_output=True)
+    result = subprocess.run(
+        ["git", "commit", "-m", msg, "--no-verify"], capture_output=True
+    )
+    if result.returncode == 0:
+        # Force wip/YYYY-MM-DD to point at new HEAD (no branch switch required)
+        wip_branch = f"wip/{datetime.date.today().isoformat()}"
+        subprocess.run(["git", "branch", "-f", wip_branch, "HEAD"], capture_output=True)
 
 
 def main() -> None:
@@ -64,7 +59,6 @@ def main() -> None:
     if not file_path:
         sys.exit(0)
 
-    _ensure_wip_branch()
     _stage_and_commit(file_path, tool_name)
     sys.exit(0)
 

@@ -80,7 +80,6 @@ def _update_thresholds(entries: list) -> None:
             final_tier = e.get("tier", 2)
             from_tier = max(0, final_tier - 1)
             tm.record_escalation(e["prompt_hash"], from_tier=from_tier, to_tier=final_tier)
-    tm._save()
 
 
 def _compact_history(max_lines: int = 5000) -> None:
@@ -133,12 +132,25 @@ def main() -> None:
         data = {}
 
     session_id = data.get("session_id", "unknown")
-    entries = _read_last_session(session_id)
-    _write_session_summary(entries, session_id)
-    _update_thresholds(entries)
-    subprocess.run(["git", "gc", "--auto", "--quiet"], capture_output=True)
-    _prune_old_wip_branches()
-    _compact_history()
+
+    try:
+        entries = _read_last_session(session_id)
+        _write_session_summary(entries, session_id)
+        _update_thresholds(entries)
+    except Exception:
+        pass  # Never let summary/threshold work break the hook
+
+    try:
+        subprocess.run(["git", "gc", "--auto", "--quiet"], capture_output=True)
+        _prune_old_wip_branches()
+    except Exception:
+        pass
+
+    try:
+        _compact_history()
+    except Exception:
+        pass
+
     sys.exit(0)
 
 
