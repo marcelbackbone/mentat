@@ -32,8 +32,10 @@ def _stage_and_commit(file_path: str, tool_name: str) -> None:
         f"[{datetime.datetime.now().strftime('%H:%M:%S')}]"
     )
     result = subprocess.run(
-        ["git", "commit", "-m", msg, "--no-verify"], capture_output=True
+        ["git", "commit", "-m", msg], capture_output=True
     )
+    if result.returncode != 0:
+        print(f"[mentat] auto-commit skipped: {result.stderr.decode().strip()[:80]}", file=sys.stderr)
     if result.returncode == 0:
         # Force wip/YYYY-MM-DD to point at new HEAD (no branch switch required)
         wip_branch = f"wip/{datetime.date.today().isoformat()}"

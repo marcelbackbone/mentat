@@ -110,12 +110,7 @@ def main() -> None:
     if result.tier in DIRECT_HANDLE_TIERS:
         # [DIRECT HANDLE] — call gateway, print response, block Claude
         try:
-            gw = Gateway(
-                thresholds_path=str(THRESHOLDS_FILE),
-                anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "sk-ant-placeholder"),
-                deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", "sk-placeholder"),
-                openrouter_api_key=os.getenv("OPENROUTER_API_KEY", "sk-or-placeholder"),
-            )
+            gw = Gateway(thresholds_path=str(THRESHOLDS_FILE))
             completion = gw.complete(prompt, tier=result.tier)
             log_entry["cost_usd"] = completion.cost_usd
             log_entry["input_tokens"] = completion.input_tokens

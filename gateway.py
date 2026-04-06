@@ -277,11 +277,11 @@ class Gateway:
             else f"<|user|>{prompt}<|end|><|assistant|>"
 
         input_tokens_ids = tokenizer.encode(full_prompt)
-        params = og.GeneratorParams(model)
+        params = og.GeneratorParams(loaded_model)
         params.max_length = len(input_tokens_ids) + max_tokens
         params.input_ids = input_tokens_ids
 
-        generator = og.Generator(model, params)
+        generator = og.Generator(loaded_model, params)
         output_pieces = []
         while not generator.is_done():
             generator.compute_logits()

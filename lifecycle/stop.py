@@ -61,7 +61,13 @@ def _write_session_summary(entries: list, session_id: str) -> None:
         "",
         "## Tier distribution",
     ]
-    for tier_name, count in sorted(tier_counts.items()):
+    try:
+        from score import TIER_NAMES
+        tier_order = {v: k for k, v in TIER_NAMES.items()}
+        sorted_tiers = sorted(tier_counts.items(), key=lambda x: tier_order.get(x[0], 99))
+    except Exception:
+        sorted_tiers = sorted(tier_counts.items())
+    for tier_name, count in sorted_tiers:
         lines.append(f"- {tier_name}: {count}")
 
     if escalations:
@@ -106,6 +112,15 @@ def _compact_history(max_lines: int = 5000) -> None:
     HISTORY_FILE.write_text(summary + "\n" + "\n".join(kept) + "\n")
 
 
+def _in_git_repo() -> bool:
+    """Return True if the current working directory is inside a git repo."""
+    result = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        capture_output=True, text=True
+    )
+    return result.returncode == 0
+
+
 def _prune_old_wip_branches() -> None:
     result = subprocess.run(
         ["git", "branch", "--list", "wip/*"], capture_output=True, text=True
@@ -141,8 +156,9 @@ def main() -> None:
         pass  # Never let summary/threshold work break the hook
 
     try:
-        subprocess.run(["git", "gc", "--auto", "--quiet"], capture_output=True)
-        _prune_old_wip_branches()
+        if _in_git_repo():
+            subprocess.run(["git", "gc", "--auto", "--quiet"], capture_output=True)
+            _prune_old_wip_branches()
     except Exception:
         pass
 
