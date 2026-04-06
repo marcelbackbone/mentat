@@ -16,6 +16,7 @@
 
 | File | Create/Modify | Purpose |
 |------|--------------|---------|
+| `health.py` | Create | Startup health check: Ollama model present, API keys valid |
 | `score.py` | Create | 15-dimension scoring. Pure function, zero I/O |
 | `gateway.py` | Create | Unified LLM interface, fallback chain, cost tracking, streaming |
 | `thresholds.py` | Create | Load/save thresholds.json, pattern boost lookup, auto-escalation |
@@ -1471,32 +1472,51 @@ if __name__ == "__main__":
 #!/usr/bin/env python3
 """
 SessionStart lifecycle hook.
-Reads ~/.claude/session_last.md and injects it as context so Claude
-knows what was worked on last session. Skips if no file or file is >24h old.
+1. Quick Ollama health check — warns if tier 0 is unavailable (no API calls, <200ms).
+2. Injects session_last.md context if present and <24h old.
 """
-import sys, json, datetime
+import sys, datetime
 from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_ROOT))
 
 SESSION_LAST = Path.home() / ".claude" / "session_last.md"
 MAX_AGE_HOURS = 24
 
 
+def _ollama_warning() -> str | None:
+    """Return a warning string if Ollama is unreachable, else None."""
+    from health import check_ollama_quick
+    try:
+        if not check_ollama_quick():
+            return "[MENTAT] WARNING: Ollama not running — tier 0 tasks will fall back to DeepSeek"
+    except Exception:
+        return "[MENTAT] WARNING: Could not reach Ollama — tier 0 tasks will fall back to DeepSeek"
+    return None
+
+
 def main() -> None:
-    if not SESSION_LAST.exists():
-        sys.exit(0)
+    output_lines = []
 
-    # Skip if file is stale (likely from a different day's session)
-    mtime = datetime.datetime.fromtimestamp(SESSION_LAST.stat().st_mtime)
-    age_hours = (datetime.datetime.now() - mtime).total_seconds() / 3600
-    if age_hours > MAX_AGE_HOURS:
-        sys.exit(0)
+    # [1] Quick Ollama check
+    warning = _ollama_warning()
+    if warning:
+        output_lines.append(warning)
 
-    content = SESSION_LAST.read_text().strip()
-    if not content:
-        sys.exit(0)
+    # [2] Session resume context
+    if SESSION_LAST.exists():
+        mtime = datetime.datetime.fromtimestamp(SESSION_LAST.stat().st_mtime)
+        age_hours = (datetime.datetime.now() - mtime).total_seconds() / 3600
+        if age_hours <= MAX_AGE_HOURS:
+            content = SESSION_LAST.read_text().strip()
+            if content:
+                output_lines.append("[MENTAT RESUME CONTEXT]")
+                output_lines.append(content)
 
-    print("[MENTAT RESUME CONTEXT]")
-    print(content)
+    if output_lines:
+        print("\n".join(output_lines))
+
     sys.exit(0)
 
 
@@ -1882,8 +1902,9 @@ print(f"  settings.json updated")
 PYEOF
 
 echo ""
+echo "Running health check..."
+python3 "$MENTAT_DIR/health.py"
 echo "Mentat installed. Restart Claude Code to activate hooks."
-echo "Run 'python3 ~/projects/mentat/status.py' to verify."
 ```
 
 - [ ] **Step 1b: Create `.env.example`**
@@ -1959,6 +1980,8 @@ git push -u origin main
 
 After install, verify the full system end-to-end:
 
+- [ ] `python3 health.py` shows all three checks pass (or actionable fix messages for any that fail)
+- [ ] `python3 health.py --quiet` exits 0 when all pass, 1 when any fail
 - [ ] `python3 status.py` runs without error
 - [ ] `echo '{"prompt":"read main.py","session_id":"verify","transcript_length":0}' | python3 hooks/user_prompt_submit.py` exits with code 2 (tier 0) and prints an Ollama response
 - [ ] `echo '{"prompt":"fix the login bug","session_id":"verify","transcript_length":0}' | python3 hooks/user_prompt_submit.py` exits with code 2 (tier 2) and prints a Haiku response
