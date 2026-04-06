@@ -72,27 +72,15 @@ class Gateway:
         self._thresholds = ThresholdsManager(thresholds_path)
         self._ollama_host = ollama_host or os.getenv("OLLAMA_HOST", "http://localhost:11434")
 
-        _anthropic_key = anthropic_api_key or os.getenv("ANTHROPIC_API_KEY", "")
-        _deepseek_key   = deepseek_api_key   or os.getenv("DEEPSEEK_API_KEY", "")
-        _openrouter_key = openrouter_api_key or os.getenv("OPENROUTER_API_KEY", "")
+        # [LAZY INIT] — keys stored, clients created on first use so missing keys
+        # only fail when the backend is actually called, not at construction time.
+        self._anthropic_key  = anthropic_api_key  or os.getenv("ANTHROPIC_API_KEY", "")
+        self._deepseek_key   = deepseek_api_key   or os.getenv("DEEPSEEK_API_KEY", "")
+        self._openrouter_key = openrouter_api_key or os.getenv("OPENROUTER_API_KEY", "")
 
-        if not _anthropic_key:
-            raise ValueError("ANTHROPIC_API_KEY is required but not set")
-        if not _deepseek_key:
-            raise ValueError("DEEPSEEK_API_KEY is required but not set")
-        if not _openrouter_key:
-            raise ValueError("OPENROUTER_API_KEY is required but not set")
-
-        self._anthropic = Anthropic(api_key=_anthropic_key)
-        self._deepseek = OpenAI(
-            api_key=_deepseek_key,
-            base_url="https://api.deepseek.com",
-        )
-        self._openrouter = OpenAI(
-            api_key=_openrouter_key,
-            base_url="https://openrouter.ai/api/v1",
-            default_headers={"HTTP-Referer": "https://github.com/marcelbackbone/mentat"},
-        )
+        self._anthropic:  Anthropic | None = None
+        self._deepseek:   OpenAI | None = None
+        self._openrouter: OpenAI | None = None
         self._onnx_model_cache: dict = {}  # model_path → (og.Model, og.Tokenizer)
 
     # [PUBLIC API]
