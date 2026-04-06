@@ -90,3 +90,16 @@ class ThresholdsManager:
         entry["from_tier"] = from_tier
         entry["to_tier"] = to_tier
         self._save()
+
+    @staticmethod
+    def hash_prompt(prompt: str) -> str:
+        """
+        Derive a stable short hash from a prompt's most significant tokens.
+        Same prompt phrasing → same hash. Stopword-stripped, lowercased, first 8 tokens.
+        """
+        import hashlib
+        STOPWORDS = {"the", "a", "an", "is", "it", "to", "in", "of", "and", "or",
+                     "for", "on", "with", "this", "that", "my", "your", "our"}
+        tokens = [w for w in prompt.lower().split() if w not in STOPWORDS][:8]
+        key = " ".join(tokens)
+        return hashlib.md5(key.encode()).hexdigest()[:12]
