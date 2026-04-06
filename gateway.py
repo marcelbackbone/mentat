@@ -372,7 +372,7 @@ class Gateway:
         if system_prompt:
             kwargs["system"] = system_prompt
 
-        resp = self._anthropic.messages.create(**kwargs)
+        resp = self._get_anthropic().messages.create(**kwargs)
         content = resp.content[0].text if resp.content and hasattr(resp.content[0], "text") else ""
         in_tok  = resp.usage.input_tokens
         out_tok = resp.usage.output_tokens
