@@ -176,6 +176,33 @@ class Gateway:
         else:
             raise RuntimeError(f"Unknown backend '{backend}' for model '{model_name}'")
 
+    # [LAZY CLIENT INIT]
+
+    def _get_anthropic(self) -> Anthropic:
+        if not self._anthropic:
+            if not self._anthropic_key:
+                raise ValueError("ANTHROPIC_API_KEY is required but not set")
+            self._anthropic = Anthropic(api_key=self._anthropic_key)
+        return self._anthropic
+
+    def _get_deepseek(self) -> OpenAI:
+        if not self._deepseek:
+            if not self._deepseek_key:
+                raise ValueError("DEEPSEEK_API_KEY is required but not set")
+            self._deepseek = OpenAI(api_key=self._deepseek_key, base_url="https://api.deepseek.com")
+        return self._deepseek
+
+    def _get_openrouter(self) -> OpenAI:
+        if not self._openrouter:
+            if not self._openrouter_key:
+                raise ValueError("OPENROUTER_API_KEY is required but not set")
+            self._openrouter = OpenAI(
+                api_key=self._openrouter_key,
+                base_url="https://openrouter.ai/api/v1",
+                default_headers={"HTTP-Referer": "https://github.com/marcelbackbone/mentat"},
+            )
+        return self._openrouter
+
     # [BACKENDS]
 
     def _call_ollama(
