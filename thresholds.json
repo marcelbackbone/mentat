@@ -1,28 +1,65 @@
 {
-  "_comment": "Tier boundaries and per-pattern overrides. Edit or let stop.py update.",
-  "version": 1,
+  "_comment": "Model routing config. Swap models by editing JSON only — no code changes required.",
+  "version": 2,
   "pattern_boosts": {},
   "escalation_threshold": 3,
-  "tier_names": {
-    "0": "ollama",
-    "1": "deepseek",
-    "2": "openrouter_free",
-    "3": "sonnet",
-    "4": "opus"
+  "models": {
+    "llama3.2": {
+      "backend": "ollama"
+    },
+    "bitnet-2b4t": {
+      "backend": "bitnet",
+      "run_inference_script": null,
+      "_note": "Set run_inference_script to absolute path of run_inference.py from bitnet.cpp repo"
+    },
+    "phi-4-mini": {
+      "backend": "onnx_genai",
+      "model_path": null,
+      "_note": "Set model_path to directory containing ONNX GenAI model files"
+    },
+    "deepseek-chat": {
+      "backend": "deepseek"
+    },
+    "qwen/qwen3-coder:free": {
+      "backend": "openrouter"
+    },
+    "claude-sonnet-4-6": {
+      "backend": "anthropic"
+    },
+    "claude-opus-4-6": {
+      "backend": "anthropic"
+    }
   },
-  "tier_models": {
-    "0": "llama3.2",
-    "1": "deepseek-chat",
-    "2": "qwen/qwen3-coder:free",
-    "3": "claude-sonnet-4-6",
-    "4": "claude-opus-4-6"
-  },
-  "tier_2_fallback_model": "qwen/qwen3.5-coder:free",
-  "costs_per_1k_input": {
-    "0": 0.0,
-    "1": 0.00014,
-    "2": 0.0,
-    "3": 0.003,
-    "4": 0.015
+  "tiers": {
+    "0": {
+      "default_model": "llama3.2",
+      "fallback_models": ["bitnet-2b4t", "phi-4-mini"],
+      "cost_per_1k_input": 0.0,
+      "cost_per_1k_output": 0.0
+    },
+    "1": {
+      "default_model": "deepseek-chat",
+      "fallback_models": [],
+      "cost_per_1k_input": 0.00014,
+      "cost_per_1k_output": 0.00028
+    },
+    "2": {
+      "default_model": "qwen/qwen3-coder:free",
+      "fallback_models": [],
+      "cost_per_1k_input": 0.0,
+      "cost_per_1k_output": 0.0
+    },
+    "3": {
+      "default_model": "claude-sonnet-4-6",
+      "fallback_models": [],
+      "cost_per_1k_input": 0.003,
+      "cost_per_1k_output": 0.015
+    },
+    "4": {
+      "default_model": "claude-opus-4-6",
+      "fallback_models": [],
+      "cost_per_1k_input": 0.015,
+      "cost_per_1k_output": 0.075
+    }
   }
 }

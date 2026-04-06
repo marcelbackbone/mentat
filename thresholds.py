@@ -1,0 +1,73 @@
+"""
+thresholds.py — Config manager for model routing.
+
+Loads thresholds.json. Provides tier config, model config,
+pattern boost lookup, and auto-escalation recording.
+Adding or swapping a model requires only editing thresholds.json.
+"""
+import json
+from pathlib import Path
+
+
+class ThresholdsManager:
+    """
+    Manages thresholds.json: tier routing config, model registry,
+    pattern boost lookup, and escalation recording.
+    """
+
+    def __init__(self, path: str = None):
+        # [INIT] Default to thresholds.json next to this file
+        self._path = path or str(Path(__file__).parent / "thresholds.json")
+        self._data: dict = {}
+        self._load()
+
+    def _load(self) -> None:
+        with open(self._path) as f:
+            self._data = json.load(f)
+
+    def _save(self) -> None:
+        with open(self._path, "w") as f:
+            json.dump(self._data, f, indent=2)
+            f.flush()
+
+    # [TIER CONFIG]
+
+    @property
+    def escalation_threshold(self) -> int:
+        return self._data.get("escalation_threshold", 3)
+
+    def get_tier_config(self, tier: int) -> dict:
+        """
+        Return full tier config for the given tier integer.
+        Keys: default_model, fallback_models, cost_per_1k_input, cost_per_1k_output.
+        Returns empty dict if tier not found.
+        """
+        return self._data.get("tiers", {}).get(str(tier), {})
+
+    def get_model_config(self, model_name: str) -> dict:
+        """
+        Return model registry entry for the given model name.
+        Keys: backend, and optionally model_path / run_inference_script.
+        Returns empty dict if model not registered.
+        """
+        return self._data.get("models", {}).get(model_name, {})
+
+    # [PATTERN BOOSTS]
+
+    def get_pattern_boost(self, pattern_hash: str) -> int:
+        """
+        Return +1 if pattern has been escalated >= escalation_threshold times, else 0.
+        """
+        entry = self._data.get("pattern_boosts", {}).get(pattern_hash, {})
+        count = entry.get("count", 0)
+        return 1 if count >= self.escalation_threshold else 0
+
+    def record_escalation(self, pattern_hash: str, from_tier: int, to_tier: int) -> None:
+        """
+        Record one escalation event for this pattern hash.
+        Persists to disk immediately (atomic intent — single write).
+        """
+        boosts = self._data.setdefault("pattern_boosts", {})
+        entry = boosts.setdefault(pattern_hash, {"count": 0, "from_tier": from_tier, "to_tier": to_tier})
+        entry["count"] += 1
+        self._save()
