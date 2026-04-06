@@ -51,6 +51,15 @@ def check_deepseek() -> tuple[bool, str]:
     return True, "API key present"
 
 
+def check_openrouter() -> tuple[bool, str]:
+    key = os.getenv("OPENROUTER_API_KEY", "")
+    if not key:
+        return False, "OPENROUTER_API_KEY not set\n    Fix: free account at openrouter.ai → export OPENROUTER_API_KEY=sk-or-..."
+    if not key.startswith("sk-or-"):
+        return False, "OPENROUTER_API_KEY looks malformed (expected sk-or-...)"
+    return True, "API key present (free tier — qwen3-coder)"
+
+
 def check_anthropic() -> tuple[bool, str]:
     key = os.getenv("ANTHROPIC_API_KEY", "")
     if not key:
@@ -72,9 +81,10 @@ def check_anthropic() -> tuple[bool, str]:
 
 
 CHECKS = [
-    ("Ollama    (tier 0)", check_ollama),
-    ("DeepSeek  (tier 1)", check_deepseek),
-    ("Anthropic (tier 2-4)", check_anthropic),
+    ("Ollama      (tier 0)", check_ollama),
+    ("DeepSeek    (tier 1)", check_deepseek),
+    ("OpenRouter  (tier 2)", check_openrouter),
+    ("Anthropic   (tier 3-4)", check_anthropic),
 ]
 
 

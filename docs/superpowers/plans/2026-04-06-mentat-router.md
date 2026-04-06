@@ -166,14 +166,15 @@ Expected: all packages install without error.
   "tier_models": {
     "0": "llama3.2",
     "1": "deepseek-chat",
-    "2": "claude-haiku-4-5-20251001",
+    "2": "qwen/qwen3-coder:free",
     "3": "claude-sonnet-4-6",
     "4": "claude-opus-4-6"
   },
+  "tier_2_fallback_model": "qwen/qwen3.5-coder:free",
   "costs_per_1k_input": {
     "0": 0.0,
     "1": 0.00014,
-    "2": 0.0008,
+    "2": 0.0,
     "3": 0.003,
     "4": 0.015
   }
@@ -494,15 +495,26 @@ The gateway wraps all five model backends behind one `complete()` call. It handl
 
 **Backend routing:**
 
-| Tier | Backend | SDK / method |
-|------|---------|-------------|
-| 0 | Ollama | httpx POST localhost:11434/api/chat |
-| 1 | DeepSeek | openai.OpenAI(base_url="https://api.deepseek.com") |
-| 2 | Haiku | anthropic.Anthropic |
-| 3 | Sonnet | anthropic.Anthropic |
-| 4 | Opus | anthropic.Anthropic |
+| Tier | Backend | SDK / method | Cost |
+|------|---------|-------------|------|
+| 0 | Ollama | httpx POST localhost:11434/api/chat | $0 (local) |
+| 1 | DeepSeek | openai.OpenAI(base_url="https://api.deepseek.com") | ~$0.00014/1K |
+| 2 | OpenRouter free | openai.OpenAI(base_url="https://openrouter.ai/api/v1") | $0 (rate-limited) |
+| 3 | Sonnet | anthropic.Anthropic | $0.003/1K |
+| 4 | Opus | anthropic.Anthropic | $0.015/1K |
 
-**Fallback chain:** if a backend fails (timeout, API error, model not found), try the next tier up. Max one escalation per call. Log the escalation to history.
+Tier 2 uses `qwen/qwen3-coder:free` on OpenRouter. Free models have rate limits (~20 rpm / ~200 req/day). On rate-limit error, fall through to tier 3 (Sonnet) via the existing fallback chain. Tier 2 is never paid Haiku — the free model is the tier.
+
+**Fallback chain:** Ollama → DeepSeek → OpenRouter free → Sonnet. Never auto-escalates to Opus (cap = 3). Opus only when explicitly scored tier 4.
+
+**OpenRouter client setup:**
+```python
+self._openrouter = OpenAI(
+    api_key=openrouter_api_key or os.getenv("OPENROUTER_API_KEY", ""),
+    base_url="https://openrouter.ai/api/v1",
+    default_headers={"HTTP-Referer": "https://github.com/marcelbackbone/mentat"},
+)
+```
 
 - [ ] **Step 1: Write `tests/test_gateway.py` (failing)**
 
@@ -606,8 +618,8 @@ TIER_MODELS = {
     4: "claude-opus-4-6",
 }
 
-COST_PER_1K_INPUT = {0: 0.0, 1: 0.00014, 2: 0.0008, 3: 0.003, 4: 0.015}
-COST_PER_1K_OUTPUT = {0: 0.0, 1: 0.00028, 2: 0.0024, 3: 0.015, 4: 0.075}
+COST_PER_1K_INPUT  = {0: 0.0, 1: 0.00014, 2: 0.0,   3: 0.003,  4: 0.015}
+COST_PER_1K_OUTPUT = {0: 0.0, 1: 0.00028, 2: 0.0,   3: 0.015,  4: 0.075}
 
 MAX_RETRIES = 3
 RETRY_DELAYS = [1, 2, 4]
@@ -646,12 +658,18 @@ class Gateway:
         ollama_host: str = None,
         anthropic_api_key: str = None,
         deepseek_api_key: str = None,
+        openrouter_api_key: str = None,
     ):
         self._ollama_host = ollama_host or os.getenv("OLLAMA_HOST", "http://localhost:11434")
         self._anthropic = Anthropic(api_key=anthropic_api_key or os.getenv("ANTHROPIC_API_KEY"))
         self._deepseek = OpenAI(
             api_key=deepseek_api_key or os.getenv("DEEPSEEK_API_KEY", ""),
             base_url="https://api.deepseek.com",
+        )
+        self._openrouter = OpenAI(
+            api_key=openrouter_api_key or os.getenv("OPENROUTER_API_KEY", ""),
+            base_url="https://openrouter.ai/api/v1",
+            default_headers={"HTTP-Referer": "https://github.com/marcelbackbone/mentat"},
         )
 
     def complete(
@@ -675,6 +693,8 @@ class Gateway:
                     result = self._call_ollama(prompt, system_prompt, max_tokens)
                 elif current_tier == 1:
                     result = self._call_deepseek(prompt, system_prompt, max_tokens)
+                elif current_tier == 2:
+                    result = self._call_openrouter(prompt, system_prompt, max_tokens)
                 else:
                     result = self._call_anthropic(prompt, system_prompt, max_tokens, current_tier)
 
@@ -753,6 +773,34 @@ class Gateway:
             input_tokens=in_tok,
             output_tokens=out_tok,
             cost_usd=round(cost, 8),
+            escalated=False,
+        )
+
+    def _call_openrouter(self, prompt: str, system_prompt: str, max_tokens: int) -> CompletionResult:
+        """Tier 2: free model via OpenRouter (qwen/qwen3-coder:free or similar).
+        Rate-limited (~20 rpm free tier). On 429, gateway escalates to tier 3."""
+        model = TIER_MODELS[2]
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
+        resp = self._openrouter.chat.completions.create(
+            model=model,
+            messages=messages,
+            max_tokens=max_tokens,
+        )
+        content = resp.choices[0].message.content or ""
+        in_tok = resp.usage.prompt_tokens if resp.usage else len(prompt) // 4
+        out_tok = resp.usage.completion_tokens if resp.usage else len(content) // 4
+
+        return CompletionResult(
+            content=content,
+            model=model,
+            tier=2,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cost_usd=0.0,  # free tier
             escalated=False,
         )
 
@@ -1757,7 +1805,7 @@ Claude and routes to the cheapest capable model.
 |------|-------|---------------|---------|
 | 0 | Ollama (local) | $0.00 | File reads, listings, trivial lookups |
 | 1 | DeepSeek | $0.00014 | Renaming, formatting, calculations |
-| 2 | Haiku | $0.0008 | Simple fixes, small additions |
+| 2 | OpenRouter free (qwen3-coder) | $0.00 (rate-limited) | Simple fixes, small additions |
 | 3 | Sonnet | $0.003 | Refactoring, features, debugging |
 | 4 | Opus | $0.015 | Architecture, design, hard problems |
 
@@ -1915,6 +1963,7 @@ echo "Mentat installed. Restart Claude Code to activate hooks."
 
 ANTHROPIC_API_KEY=sk-ant-...
 DEEPSEEK_API_KEY=sk-...
+OPENROUTER_API_KEY=sk-or-...        # free account at openrouter.ai — no card needed
 OLLAMA_HOST=http://localhost:11434   # default, change if Ollama runs elsewhere
 ```
 
