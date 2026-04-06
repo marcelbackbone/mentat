@@ -20,7 +20,7 @@
 | `gateway.py` | Create | Unified LLM interface, fallback chain, cost tracking, streaming |
 | `thresholds.py` | Create | Load/save thresholds.json, pattern boost lookup, auto-escalation |
 | `thresholds.json` | Create | Version-controlled tier boundary config and pattern overrides |
-| `status.py` | Create | CLI status: thresholds, last 10 escalations, cost summary |
+| `status.py` | Create | CLI status: thresholds, escalations, cost summary, --explain scoring |
 | `hooks/user_prompt_submit.py` | Create | UserPromptSubmit hook: score → log → inject badge or handle directly |
 | `lifecycle/start.py` | Create | SessionStart hook: inject session_last.md context |
 | `lifecycle/stop.py` | Create | Stop hook: session summary + threshold update + git gc |
@@ -30,6 +30,7 @@
 | `tests/test_gateway.py` | Create | Gateway unit tests (mocked backends) |
 | `tests/test_thresholds.py` | Create | Thresholds manager tests |
 | `requirements.txt` | Create | anthropic, openai, httpx |
+| `.env.example` | Create | Required environment variables template |
 | `deploy/install.sh` | Create | Wire hooks into ~/.claude/settings.json, create symlink |
 | `~/.claude/settings.json` | Modify | Add hook entries |
 | `~/.claude/mentat/` | Create | Symlink to project root |
@@ -48,25 +49,26 @@
 
 ### Scoring dimensions (15 total)
 
-The scorer is a pure function. It reads only the prompt string and an optional list of referenced file paths (extracted by the hook before calling). No I/O inside score.py.
+**score.py is a pure function. It takes only strings/ints/lists — zero I/O, zero network calls, no file reads.**
+All side-effectful signals (todo_fixme grep, transcript length) are computed by the hook before calling score() and passed in as plain values.
 
 **Dimension groups:**
 
 1. `keyword_tier` — base tier (0–4) from highest-weight keyword match
-2. `file_count` — number of @file/path references
+2. `file_count` — number of @file/path references (passed in as int)
 3. `write_scope` — write-action words present (edit/create/delete/add/modify/rename)
 4. `test_involvement` — test-related terms (test/pytest/spec/assert/coverage)
 5. `multi_step` — multi-step markers (step by step/walk me through/end to end)
 6. `arch_scope` — cross-system markers (across the codebase/all apps/everywhere/architecture)
-7. `prompt_length` — character count / 4 as token estimate
+7. `prompt_length` — character count as rough token proxy
 8. `code_block_count` — number of ``` fenced blocks in prompt
 9. `question_type` — "why"/"how does X work" = +1; "debug"/"trace" = +1; "plan"/"design" = +2
 10. `code_hints` — code terms in prompt body (class/def/async/import/function/return)
-11. `urgency` — "quick"/"just"/"simply" = -1 (downgrade); "properly"/"production"/"comprehensive"/"robust" = +1
-12. `todo_fixme` — any referenced file paths contain TODO/FIXME grep hits = +1
+11. `urgency` — "quick"/"just"/"simply" = -1; "properly"/"production"/"comprehensive"/"robust" = +1
+12. `todo_fixme_boost` — passed in as int (0 or 1) from hook's grep of referenced files
 13. `multiple_questions` — count of "?" chars > 2 = +1; > 4 = +2
-14. `historical_boost` — from thresholds.json pattern lookup (default 0)
-15. `transcript_depth` — passed in from hook: transcript message count > 20 = +1
+14. `historical_boost` — passed in as int from thresholds.json pattern lookup
+15. `complexity_proxy` — nested structure signals in prompt: multiple "and", "but also", "then", "additionally" connectors suggesting multi-part reasoning (+1 if ≥ 3 connectors)
 
 **Keyword tier table:**
 
@@ -89,25 +91,30 @@ TIER_KEYWORDS = {
 
 ```python
 MODIFIERS = {
-    "file_count":        {0: 0, 1: 0, 2: 0, 3: 1, 5: 1, 6: 2},  # thresholds
-    "write_scope":       1,
-    "test_involvement":  1,
-    "multi_step":        1,
-    "arch_scope":        2,
-    "prompt_length_800": 1,   # prompt > 800 chars
-    "code_blocks_2":     1,   # >= 2 code blocks
-    "question_type_plan": 2,  # plan/design keywords
+    "file_count":          {0: 0, 1: 0, 2: 0, 3: 1, 5: 1, 6: 2},
+    "write_scope":         1,
+    "test_involvement":    1,
+    "multi_step":          1,
+    "arch_scope":          2,
+    "prompt_length_800":   1,   # prompt > 800 chars
+    "code_blocks_2":       1,   # >= 2 code blocks
+    "question_type_plan":  2,   # plan/design keywords
     "question_type_debug": 1,
-    "question_type_why":  1,
-    "code_hints_3":       1,  # >= 3 code hint terms
-    "urgency_down":      -1,  # quick/just/simply
-    "urgency_up":         1,  # properly/production
-    "todo_fixme":         1,
-    "multiple_q_2":       1,  # 2-4 question marks
-    "multiple_q_4":       2,  # >4 question marks
-    "transcript_deep":    1,  # transcript > 20 messages
+    "question_type_why":   1,
+    "code_hints_3":        1,   # >= 3 code hint terms
+    "urgency_down":       -1,   # quick/just/simply
+    "urgency_up":          1,   # properly/production
+    "todo_fixme_boost":    1,   # passed in from hook (file grep)
+    "multiple_q_2":        1,   # 2-4 question marks
+    "multiple_q_4":        2,   # >4 question marks
+    "complexity_proxy":    1,   # >= 3 multi-connector words in prompt
 }
 ```
+
+**Rules that must hold in tests:**
+- score.py has zero `import httpx`, `import anthropic`, `import openai`, and no `open()`/`Path.read_text()` calls.
+- `todo_fixme_boost` and `historical_boost` are passed in as integers — score.py never reads files or JSONL.
+- All modifiers are clamped so `final_tier = max(0, min(4, raw))`.
 
 - [ ] **Step 1: Create `.gitignore`**
 
@@ -205,8 +212,8 @@ class TestKeywordTier:
 
 class TestModifiers:
     def test_file_count_boost(self):
-        r_few = score("fix this", referenced_files=["a.py", "b.py"])
-        r_many = score("fix this", referenced_files=["a.py","b.py","c.py","d.py","e.py","f.py"])
+        r_few = score("fix this", file_count=2)
+        r_many = score("fix this", file_count=6)
         assert r_many.tier > r_few.tier
 
     def test_write_scope_boost(self):
@@ -231,9 +238,35 @@ class TestModifiers:
     def test_tier_capped_at_4(self):
         result = score(
             "architect refactor redesign properly across the codebase production " * 5,
-            referenced_files=["a.py","b.py","c.py","d.py","e.py","f.py","g.py"]
+            file_count=7
         )
         assert result.tier == 4
+
+    def test_todo_fixme_boost_passed_in(self):
+        r_no = score("fix the bug", todo_fixme_boost=0)
+        r_yes = score("fix the bug", todo_fixme_boost=1)
+        assert r_yes.tier >= r_no.tier
+
+    def test_historical_boost_passed_in(self):
+        r_base = score("fix the bug", historical_boost=0)
+        r_learned = score("fix the bug", historical_boost=2)
+        assert r_learned.tier > r_base.tier
+
+    def test_score_py_has_no_file_io(self):
+        """score.py must never import httpx, anthropic, openai or call open()."""
+        import ast, pathlib
+        source = (pathlib.Path(__file__).parent.parent / "score.py").read_text()
+        tree = ast.parse(source)
+        bad_imports = {"httpx", "anthropic", "openai"}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [n.name for n in getattr(node, "names", [])]
+                module = getattr(node, "module", "") or ""
+                assert not any(b in (module + " ".join(names)) for b in bad_imports), \
+                    f"score.py must not import {bad_imports}"
+        # Check for open() calls
+        assert "open(" not in source, "score.py must not call open()"
+        assert "read_text(" not in source, "score.py must not call read_text()"
 
 class TestScoringResult:
     def test_result_has_breakdown(self):
@@ -261,12 +294,14 @@ Expected: `ImportError: No module named 'score'`
 
 - [ ] **Step 7: Write `score.py`**
 
+**Invariant:** No imports of httpx, anthropic, openai. No `open()`, no `Path.read_text()`.
+All external signals arrive as pre-computed ints via parameters.
+
 ```python
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
 
-# [DATA] — keyword tables, modifier weights
+# [DATA] — keyword tables. No I/O. No side effects.
 TIER_KEYWORDS = {
     4: [r"architect\b", r"design system", r"redesign\b", r"rethink\b",
         r"how does .{3,40} work across", r"explain the architecture",
@@ -281,15 +316,18 @@ TIER_KEYWORDS = {
         r"list files", r"\bprint\b", r"\bopen\b", r"\bview\b"],
 }
 
-WRITE_WORDS    = {"edit", "create", "delete", "add", "modify", "rename", "remove", "write", "insert"}
-TEST_WORDS     = {"test", "pytest", "spec", "assert", "coverage", "unittest"}
-MULTI_STEP     = {"step by step", "walk me through", "end to end", "walkthrough"}
-ARCH_SCOPE     = {"across the codebase", "all apps", "everywhere", "architecture", "system-wide"}
-CODE_HINTS     = {"class", "def ", "async", "import", "function", "return", "lambda", "module"}
-URGENCY_DOWN   = {"quick", "just ", "simply", "briefly", "fast"}
-URGENCY_UP     = {"properly", "production", "comprehensive", "robust", "thoroughly", "complete"}
-PLAN_WORDS     = {"plan", "design", "blueprint", "strategy", "approach"}
-DEBUG_WORDS    = {"debug", "trace", "diagnose", "why is", "why does"}
+WRITE_WORDS   = {"edit", "create", "delete", "add", "modify", "rename", "remove", "write", "insert"}
+TEST_WORDS    = {"test", "pytest", "spec", "assert", "coverage", "unittest"}
+MULTI_STEP    = {"step by step", "walk me through", "end to end", "walkthrough"}
+ARCH_SCOPE    = {"across the codebase", "all apps", "everywhere", "architecture", "system-wide"}
+CODE_HINTS    = {"class", "def ", "async", "import", "function", "return", "lambda", "module"}
+URGENCY_DOWN  = {"quick", "just ", "simply", "briefly", "fast"}
+URGENCY_UP    = {"properly", "production", "comprehensive", "robust", "thoroughly", "complete"}
+PLAN_WORDS    = {"plan", "design", "blueprint", "strategy", "approach"}
+DEBUG_WORDS   = {"debug", "trace", "diagnose", "why is", "why does"}
+# [dim 15] Connectors that imply multi-part reasoning
+COMPLEXITY_CONNECTORS = {"and also", "but also", "additionally", "furthermore",
+                         "then also", "as well as", "on top of that"}
 
 TIER_NAMES = {0: "ollama", 1: "deepseek", 2: "haiku", 3: "sonnet", 4: "opus"}
 
@@ -302,9 +340,7 @@ class ScoringResult:
     breakdown: dict = field(default_factory=dict)
 
 
-def _keyword_tier(text: str) -> int:
-    """Highest matching tier keyword wins."""
-    lower = text.lower()
+def _keyword_tier(lower: str) -> int:
     for tier in (4, 3, 2, 1, 0):
         for pattern in TIER_KEYWORDS[tier]:
             if re.search(pattern, lower):
@@ -322,102 +358,99 @@ def _count_code_blocks(text: str) -> int:
     return len(re.findall(r"```", text)) // 2
 
 
-def _todo_fixme_boost(referenced_files: list[str]) -> int:
-    """Grep referenced files for TODO/FIXME. Returns 0 or 1."""
-    if not referenced_files:
-        return 0
-    pattern = re.compile(r"\b(TODO|FIXME)\b")
-    for path_str in referenced_files[:6]:  # cap at 6 to limit I/O
-        try:
-            content = Path(path_str).read_text(errors="ignore")
-            if pattern.search(content):
-                return 1
-        except OSError:
-            pass
-    return 0
-
-
 def score(
     prompt: str,
-    referenced_files: list[str] | None = None,
-    transcript_length: int = 0,
+    file_count: int = 0,
+    todo_fixme_boost: int = 0,
     historical_boost: int = 0,
 ) -> ScoringResult:
     """
-    Score a prompt across 15 dimensions.
-    Pure function except for todo_fixme which reads referenced_files from disk.
-    Returns ScoringResult with tier (0-4), normalised score (0-1), and breakdown.
+    Score a prompt across 15 dimensions. Pure function — zero I/O.
 
     Inputs:
         prompt            — raw prompt text
-        referenced_files  — list of @file paths extracted by the hook
-        transcript_length — number of messages in current session transcript
-        historical_boost  — int from thresholds.json for this prompt's hash pattern
+        file_count        — number of @file/path references (extracted by hook)
+        todo_fixme_boost  — 0 or 1 from hook's grep of referenced files
+        historical_boost  — int from thresholds.json pattern lookup (hook provides)
+
+    Returns ScoringResult with tier (0-4), normalised score (0-1), and breakdown dict.
     """
     lower = prompt.lower()
-    bd = {}  # breakdown dict
+    bd: dict = {}
 
-    # [1] Base tier from keyword match
+    # [dim 1] Base tier from keyword match
     bd["keyword_tier"] = base = _keyword_tier(lower)
 
-    # [2-15] Modifiers
     m = 0
 
-    bd["file_count"] = fc = _file_boost(len(referenced_files or []))
+    # [dim 2] File references
+    bd["file_count"] = fc = _file_boost(file_count)
     m += fc
 
+    # [dim 3] Write/edit verbs
     bd["write_scope"] = ws = 1 if any(w in lower for w in WRITE_WORDS) else 0
     m += ws
 
+    # [dim 4] Test keywords
     bd["test_involvement"] = ti = 1 if any(w in lower for w in TEST_WORDS) else 0
     m += ti
 
+    # [dim 5] Multi-step phrases
     bd["multi_step"] = ms = 1 if any(w in lower for w in MULTI_STEP) else 0
     m += ms
 
-    bd["arch_scope"] = arch = 2 if any(w in lower for w in ARCH_SCOPE) else 0
-    m += arch
-
+    # [dim 6] Prompt length (chars as token proxy)
     bd["prompt_length"] = pl = 1 if len(prompt) > 800 else 0
     m += pl
 
+    # [dim 7] Code block count/size
     bd["code_blocks"] = cb = 1 if _count_code_blocks(prompt) >= 2 else 0
     m += cb
 
+    # [dim 8] Question type — plan/design
     bd["question_type_plan"] = qp = 2 if any(w in lower for w in PLAN_WORDS) else 0
     m += qp
 
+    # [dim 8b] Question type — debug/trace
     bd["question_type_debug"] = qd = 1 if any(w in lower for w in DEBUG_WORDS) else 0
     m += qd
 
+    # [dim 9] Code hint density
     bd["code_hints"] = ch = 1 if sum(1 for w in CODE_HINTS if w in lower) >= 3 else 0
     m += ch
 
+    # [dim 10] Urgency modifier
     bd["urgency"] = urg = (
         -1 if any(w in lower for w in URGENCY_DOWN) else
          1 if any(w in lower for w in URGENCY_UP) else 0
     )
     m += urg
 
-    # todo_fixme does file I/O — keep last so pure-path callers can skip it
-    bd["todo_fixme"] = tf = _todo_fixme_boost(referenced_files or [])
-    m += tf
+    # [dim 11] Scope signals
+    bd["arch_scope"] = arch = 2 if any(w in lower for w in ARCH_SCOPE) else 0
+    m += arch
 
+    # [dim 12] TODO/FIXME in referenced files (passed in from hook)
+    bd["todo_fixme_boost"] = todo_fixme_boost
+    m += todo_fixme_boost
+
+    # [dim 13] Multiple questions
     qmarks = prompt.count("?")
     bd["multiple_questions"] = mq = 2 if qmarks > 4 else (1 if qmarks > 2 else 0)
     m += mq
 
-    bd["transcript_depth"] = td = 1 if transcript_length > 20 else 0
-    m += td
-
+    # [dim 14] Historical boost (passed in from thresholds manager)
     bd["historical_boost"] = historical_boost
     m += historical_boost
 
-    # Final tier
+    # [dim 15] Complexity proxy — multi-part connectors
+    connector_hits = sum(1 for c in COMPLEXITY_CONNECTORS if c in lower)
+    bd["complexity_proxy"] = cp = 1 if connector_hits >= 3 else 0
+    m += cp
+
+    # Final tier — clamped
     raw = base + m
     tier = max(0, min(4, raw))
-
-    # Normalise to 0-1 score (raw / 8 is a reasonable scale; cap at 1)
     normalised_score = round(min(1.0, max(0.0, raw / 8.0)), 3)
 
     return ScoringResult(
@@ -579,6 +612,9 @@ MAX_RETRIES = 3
 RETRY_DELAYS = [1, 2, 4]
 DEFAULT_MAX_TOKENS = 4096
 OLLAMA_TIMEOUT = 30.0
+# Fallback cap: on failure, never auto-escalate past Sonnet (tier 3).
+# Opus (tier 4) is only used when explicitly scored to tier 4 — never as a fallback.
+FALLBACK_CAP = 3
 
 
 @dataclass
@@ -650,12 +686,17 @@ class Gateway:
                     # Retry same tier with backoff first
                     time.sleep(RETRY_DELAYS[attempt])
                 else:
-                    # Final attempt: escalate one tier
-                    if current_tier < 4:
+                    # Final attempt: escalate one tier — never past FALLBACK_CAP
+                    if current_tier < FALLBACK_CAP:
                         current_tier += 1
                         escalated = True
+                    elif current_tier == 4:
+                        raise RuntimeError(f"Tier 4 (Opus) failed. Last error: {exc}") from exc
                     else:
-                        raise RuntimeError(f"All tiers exhausted. Last error: {exc}") from exc
+                        raise RuntimeError(
+                            f"Tier {current_tier} failed and fallback cap ({FALLBACK_CAP}) reached. "
+                            f"Last error: {exc}"
+                        ) from exc
 
         # Should not reach here
         raise RuntimeError("Gateway: retry loop exited without result")
@@ -933,17 +974,22 @@ This is the hot path. It must complete in <500ms for tier 2-4 (score + log only)
 - Exit code 0: prompt proceeds to Claude normally
 - Exit code 2: prompt is blocked (Claude will not respond)
 
-**Tier 0-1 flow (block + handle directly):**
-1. Score prompt → tier 0 or 1
-2. Call gateway with the prompt
-3. Print gateway response to stdout formatted as `[MENTAT TIER 0 — OLLAMA]\n{response}`
-4. Exit code 2 (block Claude)
-5. The user sees the response in terminal output; Claude never processes it
+**Tier 0-2 flow (block + handle directly):**
+1. Extract @file refs, grep for TODO/FIXME (produces `todo_fixme_boost`)
+2. Look up `historical_boost` from thresholds
+3. Call `score()` with all signals as ints
+4. Call gateway (Ollama / DeepSeek / Haiku)
+5. Print response to stdout formatted as `[MENTAT TIER N — MODEL]\n{response}`
+6. Exit code 2 (block Claude)
+7. Tier 2 (Haiku): direct handling extends savings without sacrificing quality for simple fixes
 
-**Tier 2-4 flow (pass through, inject badge):**
-1. Score prompt → tier 2, 3, or 4
-2. Print tier badge to stdout: `[MENTAT: SONNET | score: 0.72 | keywords: refactor | files: 2]`
-3. Exit code 0 (let Claude handle it)
+**Tier 3-4 flow (pass through, inject badge):**
+1. Score prompt → tier 3 or 4
+2. Print badge to stdout: `[MENTAT: SONNET | score: 0.72 | tier: 3/4 | files: 2]`
+3. Exit code 0 (Claude handles it)
+4. Non-direct-handle path must complete in **<300ms** (score + log only)
+
+**History writes must be atomic:** `f.write(line + "\n"); f.flush()` — one line per call, flush immediately so a crash never corrupts the JSONL.
 
 **JSONL log entry** (appended to `~/.claude/mentat_history.jsonl`):
 
@@ -997,8 +1043,8 @@ from gateway import Gateway
 HISTORY_FILE = Path.home() / ".claude" / "mentat_history.jsonl"
 THRESHOLDS_FILE = _ROOT / "thresholds.json"
 
-# Tier 0-1: handle directly (block Claude)
-DIRECT_HANDLE_TIERS = {0, 1}
+# Tier 0-2: handle directly (block Claude). Tier 3+ pass through.
+DIRECT_HANDLE_TIERS = {0, 1, 2}
 
 
 def _extract_file_refs(prompt: str) -> list[str]:
@@ -1008,10 +1054,25 @@ def _extract_file_refs(prompt: str) -> list[str]:
     return at_refs + path_refs
 
 
+def _grep_todo_fixme(file_paths: list[str]) -> int:
+    """Return 1 if any referenced file contains TODO or FIXME, else 0."""
+    pattern = re.compile(r"\b(TODO|FIXME)\b")
+    for path_str in file_paths[:6]:
+        try:
+            with open(path_str, errors="ignore") as f:
+                if pattern.search(f.read()):
+                    return 1
+        except OSError:
+            pass
+    return 0
+
+
 def _log(entry: dict) -> None:
+    """Atomic append — one line, flush immediately."""
     HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
     with HISTORY_FILE.open("a") as f:
         f.write(json.dumps(entry) + "\n")
+        f.flush()
 
 
 def main() -> None:
@@ -1029,16 +1090,18 @@ def main() -> None:
     if not prompt.strip():
         sys.exit(0)
 
-    # [SCORE]
+    # [SCORE] — all side-effectful signals computed here before calling pure score()
     refs = _extract_file_refs(prompt)
+    todo_boost = _grep_todo_fixme(refs)
+
     tm = ThresholdsManager(THRESHOLDS_FILE)
     prompt_hash = ThresholdsManager.hash_prompt(prompt)
     historical_boost = tm.get_pattern_boost(prompt_hash)
 
     result = score(
         prompt=prompt,
-        referenced_files=refs,
-        transcript_length=transcript_length,
+        file_count=len(refs),
+        todo_fixme_boost=todo_boost,
         historical_boost=historical_boost,
     )
 
@@ -1156,7 +1219,7 @@ Fires on every `PostToolUse` event for `Write` or `Edit` tools. Auto-commits cha
 {"tool_name": "Write", "tool_input": {"file_path": "/path/to/file"}, "tool_result": {...}}
 ```
 
-Respects `NO_AUTOSAVE=1` env var and presence of `.no-autosave` file in cwd.
+Respects `NO_AUTOSAVE=1` env var and presence of `.mentat-no-autosave` file in cwd.
 
 - [ ] **Step 1: Create `lifecycle/__init__.py`** (empty)
 
@@ -1167,7 +1230,7 @@ Respects `NO_AUTOSAVE=1` env var and presence of `.no-autosave` file in cwd.
 """
 PostToolUse lifecycle hook.
 Auto-commits any file written or edited by Claude Code to a wip/[date] branch.
-Set NO_AUTOSAVE=1 or create .no-autosave in project root to disable.
+Set NO_AUTOSAVE=1 or create .mentat-no-autosave in project root to disable.
 """
 import sys, json, os, subprocess, datetime
 from pathlib import Path
@@ -1176,7 +1239,7 @@ from pathlib import Path
 def _should_autosave() -> bool:
     if os.getenv("NO_AUTOSAVE"):
         return False
-    if Path(".no-autosave").exists():
+    if Path(".mentat-no-autosave").exists():
         return False
     # Must be inside a git repo
     result = subprocess.run(
@@ -1270,7 +1333,7 @@ from thresholds import ThresholdsManager
 HISTORY_FILE = Path.home() / ".claude" / "mentat_history.jsonl"
 SESSION_LAST  = Path.home() / ".claude" / "session_last.md"
 THRESHOLDS_FILE = _ROOT / "thresholds.json"
-WIP_PRUNE_DAYS = 7
+WIP_PRUNE_DAYS = 14
 
 
 def _read_last_session(session_id: str) -> list[dict]:
@@ -1332,6 +1395,31 @@ def _update_thresholds(entries: list[dict]) -> None:
     tm.save()
 
 
+def _compact_history(max_lines: int = 5000) -> None:
+    """Keep last max_lines entries; prepend a summary line for compacted entries."""
+    if not HISTORY_FILE.exists():
+        return
+    lines = HISTORY_FILE.read_text().splitlines()
+    if len(lines) <= max_lines:
+        return
+    dropped = lines[:-max_lines]
+    kept = lines[-max_lines:]
+    # Build summary of dropped entries
+    costs = []
+    for line in dropped:
+        try:
+            costs.append(json.loads(line).get("cost_usd", 0))
+        except json.JSONDecodeError:
+            pass
+    summary = json.dumps({
+        "ts": datetime.datetime.utcnow().isoformat() + "Z",
+        "_compacted": True,
+        "entries_dropped": len(dropped),
+        "cost_usd_total": round(sum(costs), 8),
+    })
+    HISTORY_FILE.write_text(summary + "\n" + "\n".join(kept) + "\n")
+
+
 def _prune_old_wip_branches() -> None:
     result = subprocess.run(
         ["git", "branch", "--list", "wip/*"],
@@ -1366,6 +1454,7 @@ def main() -> None:
 
     subprocess.run(["git", "gc", "--auto", "--quiet"], capture_output=True)
     _prune_old_wip_branches()
+    _compact_history()
 
     sys.exit(0)
 
@@ -1454,15 +1543,21 @@ Prints a terminal-friendly status report. Run manually or via alias.
 #!/usr/bin/env python3
 """
 Mentat status report.
-Usage: python3 status.py [--last N]
+
+Usage:
+  python3 status.py                    # last 50 prompts summary
+  python3 status.py --last 200         # wider window
+  python3 status.py --cost             # monthly cost breakdown
+  python3 status.py --explain "text"   # show scoring breakdown for a prompt
 """
 import sys, json, argparse, datetime
 from pathlib import Path
-from collections import Counter
+from collections import Counter, defaultdict
 
 _ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(_ROOT))
 
+from score import score
 from thresholds import ThresholdsManager
 
 HISTORY_FILE = Path.home() / ".claude" / "mentat_history.jsonl"
@@ -1484,19 +1579,14 @@ def _load_history(last_n: int = None) -> list[dict]:
     return entries
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--last", type=int, default=50, help="Show last N history entries")
-    args = parser.parse_args()
-
+def _cmd_status(args) -> None:
     tm = ThresholdsManager(THRESHOLDS_FILE)
     entries = _load_history(args.last)
 
-    print("=" * 50)
+    print("=" * 52)
     print("  MENTAT STATUS")
-    print("=" * 50)
+    print("=" * 52)
 
-    # Thresholds
     print(f"\nEscalation threshold: {tm.escalation_threshold} escalations → +1 tier")
     boosts = tm._pattern_boosts
     if boosts:
@@ -1506,30 +1596,87 @@ def main() -> None:
     else:
         print("Learned boosts: none yet")
 
-    # History summary
-    if entries:
-        print(f"\nLast {len(entries)} prompts:")
-        tier_counts = Counter(e["tier_name"] for e in entries)
-        for tier, count in sorted(tier_counts.items()):
-            print(f"  {tier:10s}: {count:4d} prompts")
-
-        total_cost = sum(e.get("cost_usd", 0) for e in entries)
-        handled = sum(1 for e in entries if e.get("handled_directly"))
-        escalated = sum(1 for e in entries if e.get("escalated"))
-        print(f"\n  Total estimated cost: ${total_cost:.4f}")
-        print(f"  Handled directly:     {handled}")
-        print(f"  Escalations:          {escalated}")
-
-        # Last 10 escalations
-        escals = [e for e in entries if e.get("escalated")][-10:]
-        if escals:
-            print("\nLast 10 escalations:")
-            for e in escals:
-                print(f"  [{e['ts'][:16]}] hash:{e['prompt_hash']} → {e['tier_name']}")
-    else:
+    if not entries:
         print("\nNo history yet.")
+        return
 
+    print(f"\nLast {len(entries)} prompts:")
+    tier_counts = Counter(e["tier_name"] for e in entries)
+    for tier, count in sorted(tier_counts.items()):
+        print(f"  {tier:10s}: {count:4d} prompts")
+
+    total_cost = sum(e.get("cost_usd", 0) for e in entries)
+    handled = sum(1 for e in entries if e.get("handled_directly"))
+    escalated = sum(1 for e in entries if e.get("escalated"))
+    saved = sum(e.get("cost_usd", 0) for e in entries if e.get("handled_directly"))
+
+    print(f"\n  Estimated cost (window): ${total_cost:.6f}")
+    print(f"  Saved by direct handle:  ${saved:.6f}")
+    print(f"  Handled directly:        {handled}")
+    print(f"  Escalations:             {escalated}")
+
+    escals = [e for e in entries if e.get("escalated")][-10:]
+    if escals:
+        print("\nLast 10 escalations:")
+        for e in escals:
+            print(f"  [{e['ts'][:16]}] hash:{e['prompt_hash']} → {e['tier_name']}")
     print()
+
+
+def _cmd_cost(args) -> None:
+    """Monthly cost breakdown from full history."""
+    entries = _load_history()
+    if not entries:
+        print("No history yet.")
+        return
+
+    by_month: dict[str, float] = defaultdict(float)
+    by_month_tier: dict[str, Counter] = defaultdict(Counter)
+    for e in entries:
+        ts = e.get("ts", "")
+        month = ts[:7]  # YYYY-MM
+        cost = e.get("cost_usd", 0)
+        by_month[month] += cost
+        by_month_tier[month][e.get("tier_name", "?")] += 1
+
+    print("=" * 52)
+    print("  MENTAT — MONTHLY COST SUMMARY")
+    print("=" * 52)
+    for month in sorted(by_month.keys()):
+        print(f"\n{month}  ${by_month[month]:.6f}")
+        for tier, count in sorted(by_month_tier[month].items()):
+            print(f"  {tier:10s}: {count:4d} prompts")
+    print()
+
+
+def _cmd_explain(prompt_text: str) -> None:
+    """Show full scoring breakdown for a given prompt string."""
+    result = score(prompt_text)
+    print("=" * 52)
+    print(f"  MENTAT — SCORING BREAKDOWN")
+    print("=" * 52)
+    print(f"\nPrompt: {prompt_text[:80]}{'...' if len(prompt_text) > 80 else ''}")
+    print(f"\nResult: tier {result.tier} ({result.tier_name.upper()}) | score {result.score}")
+    print("\nBreakdown:")
+    for dim, val in result.breakdown.items():
+        marker = "  *" if val != 0 else "   "
+        print(f"{marker} {dim:25s}: {val}")
+    print()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Mentat status and diagnostics")
+    parser.add_argument("--last", type=int, default=50)
+    parser.add_argument("--cost", action="store_true", help="Monthly cost summary")
+    parser.add_argument("--explain", type=str, metavar="PROMPT", help="Show scoring for a prompt")
+    args = parser.parse_args()
+
+    if args.explain:
+        _cmd_explain(args.explain)
+    elif args.cost:
+        _cmd_cost(args)
+    else:
+        _cmd_status(args)
 
 
 if __name__ == "__main__":
@@ -1655,7 +1802,7 @@ Include routing observations in this project's Learnings.md using the standard f
 export NO_AUTOSAVE=1
 ```
 
-Or create `.no-autosave` in the project root.
+Or create `.mentat-no-autosave` in the project root.
 ```
 
 - [ ] **Step 3: Commit**
@@ -1739,6 +1886,22 @@ echo "Mentat installed. Restart Claude Code to activate hooks."
 echo "Run 'python3 ~/projects/mentat/status.py' to verify."
 ```
 
+- [ ] **Step 1b: Create `.env.example`**
+
+```bash
+# Mentat — required environment variables
+# Copy to .env and fill in real values (never commit .env)
+
+ANTHROPIC_API_KEY=sk-ant-...
+DEEPSEEK_API_KEY=sk-...
+OLLAMA_HOST=http://localhost:11434   # default, change if Ollama runs elsewhere
+```
+
+Add to `.gitignore`:
+```
+.env
+```
+
 - [ ] **Step 2: Make install script executable**
 
 ```bash
@@ -1797,8 +1960,10 @@ git push -u origin main
 After install, verify the full system end-to-end:
 
 - [ ] `python3 status.py` runs without error
-- [ ] `echo '{"prompt":"read main.py","session_id":"verify","transcript_length":0}' | python3 hooks/user_prompt_submit.py` exits with code 2 (tier 0) and prints a response
+- [ ] `echo '{"prompt":"read main.py","session_id":"verify","transcript_length":0}' | python3 hooks/user_prompt_submit.py` exits with code 2 (tier 0) and prints an Ollama response
+- [ ] `echo '{"prompt":"fix the login bug","session_id":"verify","transcript_length":0}' | python3 hooks/user_prompt_submit.py` exits with code 2 (tier 2) and prints a Haiku response
 - [ ] `echo '{"prompt":"refactor the auth module","session_id":"verify","transcript_length":0}' | python3 hooks/user_prompt_submit.py` exits with code 0 and prints a SONNET badge
+- [ ] `python3 status.py --explain "refactor the entire auth system across all apps"` shows full breakdown with tier 4
 - [ ] `~/.claude/mentat_history.jsonl` has entries after the above tests
 - [ ] Restart Claude Code — `session_last.md` inject appears at session start
 - [ ] Edit any file in a git repo — wip/[date] branch exists and has a commit
