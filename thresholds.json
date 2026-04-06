@@ -1,5 +1,5 @@
 {
-  "_comment": "Model routing config. Swap models by editing JSON only — no code changes required.",
+  "_comment": "Model routing config. Swap models by editing JSON only \u2014 no code changes required.",
   "version": 2,
   "pattern_boosts": {},
   "escalation_threshold": 3,
@@ -33,7 +33,10 @@
   "tiers": {
     "0": {
       "default_model": "llama3.2",
-      "fallback_models": ["bitnet-2b4t", "phi-4-mini"],
+      "fallback_models": [
+        "bitnet-2b4t",
+        "phi-4-mini"
+      ],
       "cost_per_1k_input": 0.0,
       "cost_per_1k_output": 0.0
     },
